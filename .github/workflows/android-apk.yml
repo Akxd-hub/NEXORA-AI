@@ -14,7 +14,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 17
@@ -37,12 +37,13 @@ jobs:
           echo "Found Android project at: $PROJECT_DIR"
           echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare build prerequisites
+      - name: Prepare build prerequisites & safe debug fallbacks
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           [ -f ".env.example" ] || touch .env.example
           [ -f "local.properties" ] || echo "sdk.dir=${SDK_ROOT}" > local.properties
+
           if [ ! -f "debug.keystore" ]; then
             keytool -genkeypair \
               -keystore debug.keystore \
@@ -55,6 +56,18 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+          # Add fallback string resource if google-services.json is absent and code references default_web_client_id
+          if [ ! -f "app/google-services.json" ] && grep -rn "default_web_client_id" app/src >/dev/null 2>&1; then
+            RES_DIR="app/src/debug/res/values"
+            mkdir -p "$RES_DIR"
+            cat > "$RES_DIR/firebase_fallback.xml" <<'EOF'
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="default_web_client_id" translatable="false">placeholder-client-id</string>
+</resources>
+EOF
+          fi
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -63,13 +76,13 @@ jobs:
         run: |
           if [ -f "gradle/wrapper/gradle-wrapper.jar" ]; then
             chmod +x gradlew || true
-            ./gradlew assembleDebug -x processDebugGoogleServices --stacktrace
+            ./gradlew assembleDebug -x processDebugGoogleServices --no-configuration-cache --stacktrace
           else
-            gradle assembleDebug -x processDebugGoogleServices --stacktrace
+            gradle assembleDebug -x processDebugGoogleServices --no-configuration-cache --stacktrace
           fi
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nexora-ai-debug-apk
+          name: debug-apk
           path: ${{ steps.locate.outputs.dir }}/app/build/outputs/apk/debug/*.apk
